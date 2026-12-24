@@ -16,7 +16,7 @@ Needs macOS 26 or later on Apple silicon. After that, updates are in **Settings 
 
 ## What it does
 
-- **Timeline.** Any number of video and audio tracks. Trim, blade, ripple, slip, fades, dissolves, titles, markers, speed. Hold a track still (the link button in its header) so music stays put while you cut.
+- **Timeline.** Any number of video and audio tracks. Trim, blade, ripple, slip, fades, dissolves, titles, markers, speed. Slow zooms, speed ramps and animated titles. Hold a track still (the link button in its header) so music stays put while you cut.
 - **Text editing.** Speech is transcribed on import. Delete, cut, paste or drag words and the video follows. Remove "um"s, tighten pauses, burn in captions, or export subtitles.
 - **Multicam.** Lines cameras up by their sound. Press 1 to 9 while playing to cut live.
 - **Object mask.** Click a person or object to follow it, then blur, dim, desaturate or cut out the rest. Color can target just the subject or background.

@@ -153,7 +153,7 @@ public struct Job: Identifiable, Equatable { public let id: UUID; public var tit
         return job("Cleaning up voice") { j in for (i, m) in work.enumerated() { _ = try await Task.detached { try await Voice.process(m, v) { self.report(j, (Double(i) + $0) / Double(work.count)) } }.value }; self.refresh() }
     }
     @discardableResult public func mask(_ id: UUID, point: CGPoint?, at t: Double, effect: MaskEffect = .blurBackground) -> Task<Void, Never>? {
-        guard let c = line.find(id)?.clip, let (m, off) = project.source(c), m.kind == .video else { notice = "Select a video clip first."; return nil }; let a = c.inPoint + off, b = c.outPoint + off, when = a + (min(max(t, c.start), c.end) - c.start) * c.speed
+        guard let c = line.find(id)?.clip, let (m, off) = project.source(c), m.kind == .video else { notice = "Select a video clip first."; return nil }; let a = c.inPoint + off, b = c.outPoint + off, when = a + c.source(at: min(max(t, c.start), c.end) - c.start) - c.inPoint
         return job("Masking \(c.name)") { j in var s = try await Subject.mask(m, from: a, to: b, point: point, at: when) { self.report(j, $0) }; s.effect = effect; self.set([id], "Mask subject") { x in if let o = x.mask { s.effect = o.effect; s.amount = o.amount; s.feather = o.feather; s.grow = o.grow; s.invert = o.invert }; x.mask = s } }
     }
     /// Where a point in the viewer (0-1, top left) falls on a clip's own picture.
@@ -168,7 +168,7 @@ public struct Job: Identifiable, Equatable { public let id: UUID; public var tit
         let clips = l.video.flatMap(\.clips).filter { $0.title == nil }, tid = l.id; edit("Auto reframe") { $0.timelines.append(l); $0.active = $0.timelines.count - 1 }; let p = project
         return job("Reframing \(name)") { j in for (i, c) in clips.enumerated() { guard let (m, off) = p.source(c) else { continue }; let path = try await Task.detached { try await Subject.follow(m, from: c.inPoint + off, to: c.outPoint + off) { self.report(j, (Double(i) + $0) / Double(clips.count)) } }.value; self.quietly { p in guard let t = p.timelines.firstIndex(where: { $0.id == tid }) else { return }; p.timelines[t].update([c.id]) { x, _ in x.reframe = path } } } }
     }
-    public func autoColor(_ ids: Set<UUID>) async { for id in ids { guard let c = line.find(id)?.clip, c.title == nil, let m = project.source(c)?.media, let g = await Media.thumbnail(m, at: c.inPoint + (project.source(c)?.offset ?? 0) + c.duration * c.speed / 2, height: 360) else { continue }; let a = Grade.auto(CIImage(cgImage: g)); set([id], "Auto color") { let t = $0.color.target; $0.color = a; $0.color.target = t } } }
+    public func autoColor(_ ids: Set<UUID>) async { for id in ids { guard let c = line.find(id)?.clip, c.title == nil, let m = project.source(c)?.media, let g = await Media.thumbnail(m, at: c.source(at: c.duration / 2) + (project.source(c)?.offset ?? 0), height: 360) else { continue }; let a = Grade.auto(CIImage(cgImage: g)); set([id], "Auto color") { let t = $0.color.target; $0.color = a; $0.color.target = t } } }
 
     // MARK: Multicam
 
@@ -194,6 +194,6 @@ public struct Job: Identifiable, Equatable { public let id: UUID; public var tit
             for (i, (t, n)) in list.enumerated() { let a = l.snap(t), b = l.snap(i + 1 < list.count ? list[i + 1].0 : end); guard b > a else { continue }
                 for r in l.video.indices where !l.video[r].locked { let cam = { (c: Clip) in c.multicamID != nil && c.start < b - 1e-6 && c.end > a + 1e-6 }; for t in [a, b] { let ids = Set(l.video[r].clips.filter(cam).map(\.id)); l.split(at: t, only: ids) }; for k in l.video[r].clips.indices where cam(l.video[r].clips[k]) { l.video[r].clips[k].angle = n; l.video[r].clips[k].mask = nil; l.video[r].clips[k].reframe = nil } } }
             // Neighbouring pieces on the same camera become one clip again.
-            for r in l.video.indices { var out: [Clip] = []; for c in l.video[r].clips { if let p = out.last, p.multicamID != nil, p.multicamID == c.multicamID, p.angle == c.angle, abs(p.end - c.start) < 1e-5, abs(p.outPoint - c.inPoint) < 1e-4, p.color == c.color, p.scale == c.scale, p.speed == c.speed { out[out.count - 1].duration = c.end - p.start; out[out.count - 1].fadeOut = c.fadeOut } else { out.append(c) } }; l.video[r].clips = out } }
+            for r in l.video.indices { var out: [Clip] = []; for c in l.video[r].clips { if let p = out.last, p.multicamID != nil, p.multicamID == c.multicamID, p.angle == c.angle, abs(p.end - c.start) < 1e-5, abs(p.outPoint - c.inPoint) < 1e-4, p.color == c.color, p.scale == c.scale, p.speed == c.speed, p.ramp == c.ramp, p.motion == nil, c.motion == nil { out[out.count - 1].duration = c.end - p.start; out[out.count - 1].fadeOut = c.fadeOut } else { out.append(c) } }; l.video[r].clips = out } }
     }
 }

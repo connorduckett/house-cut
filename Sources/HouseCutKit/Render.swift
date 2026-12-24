@@ -73,7 +73,7 @@ public enum Grade {
 /// A picture on one video layer for a stretch of the timeline.
 struct Layer {
     var clip: Clip, track: CMPersistentTrackID?, mask: CMPersistentTrackID?, turn: CGImagePropertyOrientation = .up, still: String? = nil
-    /// Source time = (timeline time - clip.start) * speed + clip.inPoint + offset
+    /// Source time = clip.source(at: timeline time - clip.start) + offset
     var offset = 0.0, angle: Int?
 }
 struct Caption { var start, end: Double, words: [(String, Double, Double)] }
@@ -113,7 +113,7 @@ public enum Look {
         if c.fadeIn > 0, local < c.fadeIn { alpha *= max(0, local / c.fadeIn) }; if c.fadeOut > 0, c.duration - local < c.fadeOut { alpha *= max(0, (c.duration - local) / c.fadeOut) }
         guard alpha > 0.001 else { return nil }
         var i: CIImage
-        if let ti = c.title { i = title(ti, size) } else if let s = l.still { guard let x = still(s) else { return nil }; i = x } else { guard let id = l.track, let b = frame(id) else { return nil }; i = CIImage(cvPixelBuffer: b, options: [.colorSpace: space]).oriented(l.turn) }
+        if let ti = c.title { i = title(ti, size, local, c.duration) } else if let s = l.still { guard let x = still(s) else { return nil }; i = x } else { guard let id = l.track, let b = frame(id) else { return nil }; i = CIImage(cvPixelBuffer: b, options: [.colorSpace: space]).oriented(l.turn) }
         i = i.transformed(by: CGAffineTransform(translationX: -i.extent.minX, y: -i.extent.minY)); let src = i.extent
         guard src.width > 0, src.height > 0 else { return nil }
 
@@ -139,12 +139,14 @@ public enum Look {
         var tf = CGAffineTransform(translationX: -src.midX, y: -src.midY); let path = c.reframe?.isEmpty == false ? c.reframe : nil
         if c.title == nil {
             let fit = min(size.width / src.width, size.height / src.height), cover = max(size.width / src.width, size.height / src.height), s = c.fill || path != nil ? cover : fit
-            if let path { let p = center(path, at: local * c.speed + c.inPoint + l.offset), w = src.width * s, h = src.height * s, mx = max(0, (w - size.width) / 2) / s, my = max(0, (h - size.height) / 2) / s
+            if let path { let p = center(path, at: c.source(at: local) + l.offset), w = src.width * s, h = src.height * s, mx = max(0, (w - size.width) / 2) / s, my = max(0, (h - size.height) / 2) / s
                 tf = tf.concatenating(CGAffineTransform(translationX: min(max((0.5 - p.x) * src.width, -mx), mx), y: min(max((p.y - 0.5) * src.height, -my), my))) }
             tf = tf.concatenating(CGAffineTransform(scaleX: s, y: s))
         }
         tf = tf.concatenating(CGAffineTransform(scaleX: c.flip ? -c.scale : c.scale, y: c.scale)).concatenating(CGAffineTransform(rotationAngle: -c.rotation * .pi / 180)).concatenating(CGAffineTransform(translationX: size.width * (0.5 + c.x), y: size.height * (0.5 - c.y)))
-        done = done.transformed(by: tf, highQualityDownsample: abs(tf.a) < 0.6)
+        let fine = abs(tf.a) < 0.6   // decided before the move, so quality never changes halfway through it
+        if let m = c.motion { let f = m.at(local / max(1e-6, c.duration)), w = size.width, h = size.height; tf = tf.concatenating(CGAffineTransform(translationX: -w / 2, y: -h / 2)).concatenating(CGAffineTransform(scaleX: f.scale, y: f.scale)).concatenating(CGAffineTransform(translationX: w * (0.5 + f.x), y: h * (0.5 - f.y))) }
+        done = done.transformed(by: tf, highQualityDownsample: fine)
         if alpha < 0.999 { done = done.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: alpha)]) }
         return done
     }
@@ -160,7 +162,7 @@ public enum Look {
         let cols = Int(ceil(sqrt(Double(ins.cams)))), rows = (ins.cams + cols - 1) / cols; let w = size.width / CGFloat(cols), h = size.height / CGFloat(rows), live = liveAngle; var out = base
         for l in ins.layers { guard let a = l.angle else { continue }; let cell = CGRect(x: CGFloat(a % cols) * w, y: size.height - CGFloat(a / cols + 1) * h, width: w, height: h), on = a == (live ?? l.clip.angle)
             let edge = max(2, size.height * 0.006)
-            var c = l.clip; c.scale = 1; c.x = 0; c.y = 0; c.rotation = 0; c.opacity = 1; c.reframe = nil; c.mask = nil; c.fadeIn = 0; c.fadeOut = 0; c.dissolve = 0; var n = l; n.clip = c; let r = cell.insetBy(dx: edge, dy: edge)
+            var c = l.clip; c.scale = 1; c.x = 0; c.y = 0; c.rotation = 0; c.opacity = 1; c.reframe = nil; c.motion = nil; c.mask = nil; c.fadeIn = 0; c.fadeOut = 0; c.dissolve = 0; var n = l; n.clip = c; let r = cell.insetBy(dx: edge, dy: edge)
             if let i = picture(n, t, r.size, frame) { let p = i.cropped(to: CGRect(origin: .zero, size: r.size)).transformed(by: CGAffineTransform(translationX: r.minX, y: r.minY)); if on { out = CIImage(color: CIColor(red: 0.8, green: 0.33, blue: 0.75)).cropped(to: p.extent.insetBy(dx: -edge, dy: -edge)).composited(over: out) }; out = p.composited(over: out) } }
         return out.cropped(to: CGRect(origin: .zero, size: size))
     }
@@ -175,9 +177,60 @@ public enum Look {
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false); f(); NSGraphicsContext.restoreGraphicsState()
         let i = c.makeImage().map { CIImage(cgImage: $0) } ?? .empty(); texts.setObject(i, forKey: k); return i
     }
-    /// Titles are drawn as a full frame, so position and scale work the same way as for video.
-    static func title(_ t: TitleSettings, _ size: CGSize) -> CIImage {
-        draw(size, key: "\(t)|\(size)") {
+    /// A title at a moment of its clip. Titles are drawn as a full frame, so position and scale work the same way as for video.
+    static func title(_ t: TitleSettings, _ size: CGSize, _ local: Double, _ length: Double) -> CIImage {
+        var still = t; still.enter = .none; still.exit = .none; still.enterTime = 0; still.exitTime = 0
+        let a = t.time(t.enter, set: t.enterTime, in: length, leaving: false), b = t.time(t.exit, set: t.exitTime, in: length, leaving: true)
+        if t.enter != .none, local < a { return onFrame(moved(still, size, t.enter, max(0, local / a), a, false), size) }; if t.exit != .none, length - local < b { return onFrame(moved(still, size, t.exit, max(0, (length - local) / b), b, true), size) }
+        return title(still, size)
+    }
+    /// Keeps the picture exactly frame-sized, because clips are placed by their middle and a shifted one would be put straight back.
+    private static func onFrame(_ i: CIImage, _ size: CGSize) -> CIImage { let full = CGRect(origin: .zero, size: size); return i.composited(over: CIImage(color: .clear).cropped(to: full)).cropped(to: full) }
+    private enum Part: String { case all, bar, text }
+    /// Where each word and letter landed, top line first. Boxes reach halfway to their neighbours, so together they cover the text and its shadow.
+    private final class Places { var block = CGRect.zero, words: [CGRect] = [], letters: [(line: CGRect, right: CGFloat)] = [] }
+    private static let places = NSCache<NSString, Places>()
+
+    /// `p` runs from 0, gone, to 1, in place.
+    private static func moved(_ t: TitleSettings, _ size: CGSize, _ m: TextMove, _ p: Double, _ time: Double, _ leaving: Bool) -> CIImage {
+        let full = CGRect(origin: .zero, size: size), none = CIImage(color: .clear).cropped(to: full), fs = size.height * t.size, q = 1 - pow(1 - p, 3)
+        // Layers blend in linear light, where a tenth already looks nearly half there. Squaring makes the fade look even.
+        func fade(_ i: CIImage, _ a: Double) -> CIImage { a > 0.999 ? i : i.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: max(0, a * a))]) }; let show = leaving ? p : min(1, p * 1.6)
+        func shift(_ i: CIImage, _ x: Double, _ y: Double) -> CIImage { i.transformed(by: CGAffineTransform(translationX: x, y: y)) }
+        let id = "\(t)|\(size)" as NSString; if places.object(forKey: id) == nil { texts.removeObject(forKey: "\(Part.all)|\(id)" as NSString) }
+        let whole = title(t, size); guard p > 0 else { return none }; guard let at = places.object(forKey: id), !at.words.isEmpty else { return fade(whole, q) }
+        switch m {
+        case .none: return whole
+        case .fade: return fade(whole, p)
+        case .rise: return fade(shift(whole, 0, (leaving ? 1 : -1) * (1 - q) * fs * 0.8), show)
+        case .slide: return fade(shift(whole, -(1 - q) * size.width * 0.12, 0), show)
+        case .wipe: let r = at.block; return whole.cropped(to: CGRect(x: r.minX, y: r.minY, width: r.width * q, height: r.height)).composited(over: none)
+        case .pop: let k = p - 1, s = leaving ? 0.8 + 0.2 * q : 0.6 + 0.4 * (1 + 2.70158 * k * k * k + 1.70158 * k * k), c = CGPoint(x: at.block.midX, y: at.block.midY)
+            return fade(whole.transformed(by: CGAffineTransform(translationX: -c.x, y: -c.y).concatenating(CGAffineTransform(scaleX: s, y: s)).concatenating(CGAffineTransform(translationX: c.x, y: c.y))), leaving ? p : min(1, p * 3))
+        case .words, .type: break
+        }
+        let ink = title(t, size, .text); var out = t.style == .plain ? none : fade(title(t, size, .bar), min(1, p * time / min(0.25, time * 0.5))).composited(over: none)
+        if m == .words { let n = at.words.count, each = min(0.35, time) / time, gap = n > 1 ? (1 - each) / Double(n - 1) : 0
+            for (k, r) in at.words.enumerated() { let w = min(max((p - gap * Double(k)) / each, 0), 1); guard w > 0 else { continue }; let e = 1 - pow(1 - w, 3); out = fade(shift(ink.cropped(to: r), 0, -(1 - e) * fs * 0.5), min(1, w * 1.6)).composited(over: out) }
+        } else { let n = Int((p * Double(at.letters.count)).rounded(.down)); guard n > 0 else { return out }; let last = at.letters[n - 1]
+            out = ink.cropped(to: CGRect(x: 0, y: last.line.maxY, width: size.width, height: max(0, size.height - last.line.maxY))).composited(over: out); out = ink.cropped(to: CGRect(x: 0, y: last.line.minY, width: last.right, height: last.line.height)).composited(over: out) }
+        return out
+    }
+    /// Lays a paragraph out the way it is drawn and reports its words and letters. `top` is where it starts, measured from the bottom of the frame.
+    private static func measure(_ s: NSAttributedString, _ x: CGFloat, _ top: CGFloat, _ w: CGFloat) -> [(line: CGRect, words: [CGRect], letters: [CGFloat])] {
+        let store = NSTextStorage(attributedString: s), lm = NSLayoutManager(), box = NSTextContainer(size: CGSize(width: w, height: 1e5)); lm.usesFontLeading = true; box.lineFragmentPadding = 0; lm.addTextContainer(box); store.addLayoutManager(lm); let str = s.string as NSString
+        var out: [(line: CGRect, words: [CGRect], letters: [CGFloat])] = []
+        lm.enumerateLineFragments(forGlyphRange: lm.glyphRange(for: box)) { r, _, _, g, _ in
+            let chars = lm.characterRange(forGlyphRange: g, actualGlyphRange: nil); var words: [CGRect] = [], letters: [CGFloat] = [], from: Int?
+            func rect(_ a: Int, _ b: Int) -> CGRect { let q = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: NSRange(location: a, length: b - a), actualCharacterRange: nil), in: box); return CGRect(x: x + q.minX, y: top - q.maxY, width: q.width, height: q.height) }
+            var i = chars.location; while i < NSMaxRange(chars) { let c = str.rangeOfComposedCharacterSequence(at: i), blank = str.substring(with: c).allSatisfy(\.isWhitespace)
+                if blank { if let f = from { words.append(rect(f, i)); from = nil } } else { if from == nil { from = i }; letters.append(rect(i, NSMaxRange(c)).maxX) }; i = NSMaxRange(c) }
+            if let f = from { words.append(rect(f, NSMaxRange(chars))) }; if !words.isEmpty { out.append((CGRect(x: x, y: top - r.maxY, width: w, height: r.height), words, letters)) }
+        }
+        return out
+    }
+    private static func title(_ t: TitleSettings, _ size: CGSize, _ part: Part = .all) -> CIImage {
+        draw(size, key: "\(part)|\(t)|\(size)") {
             let fs = size.height * t.size, para = NSMutableParagraphStyle(); para.alignment = t.style == .lowerThird || t.align < 0 ? .left : t.align > 0 ? .right : .center
             func text(_ s: String, _ k: CGFloat, _ bold: Bool, _ shadow: Bool) -> NSAttributedString {
                 var a: [NSAttributedString.Key: Any] = [.font: font(t.font, fs * k, bold: bold), .foregroundColor: ns(t.color), .paragraphStyle: para]
@@ -188,8 +241,15 @@ public enum Look {
             let a = main.boundingRect(with: CGSize(width: wide, height: 9999), options: opt).size, b = t.subtitle.isEmpty ? .zero : sub.boundingRect(with: CGSize(width: wide, height: 9999), options: opt).size
             let h = a.height + b.height, w = ceil(max(a.width, b.width)) + 2, pad = fs * 0.4, x: CGFloat, y: CGFloat
             if t.style == .lowerThird { x = size.width * 0.07 + pad; y = size.height * 0.1 + pad } else { x = t.align < 0 ? size.width * 0.07 : t.align > 0 ? size.width * 0.93 - w : (size.width - w) / 2; y = (size.height - h) / 2 }
-            if t.style != .plain { let r = CGRect(x: x - pad, y: y - pad * 0.6, width: w + pad * 2, height: h + pad * 1.2); ns(t.barColor, 0.94).setFill(); NSBezierPath(roundedRect: r, xRadius: fs * 0.12, yRadius: fs * 0.12).fill() }
-            main.draw(with: CGRect(x: x, y: y + b.height, width: w, height: a.height), options: opt); if b != .zero { sub.draw(with: CGRect(x: x, y: y, width: w, height: b.height), options: opt) }
+            if part == .all {
+                let lines = measure(main, x, y + h, w) + (b == .zero ? [] : measure(sub, x, y + b.height, w)), at = Places(); at.block = CGRect(x: x, y: y, width: w, height: h).insetBy(dx: -pad * 1.1, dy: -pad)
+                for (k, l) in lines.enumerated() { let hi = k == 0 ? l.line.maxY + pad : lines[k - 1].line.minY, lo = k == lines.count - 1 ? l.line.minY - pad : l.line.minY
+                    for (j, r) in l.words.enumerated() { let a = j == 0 ? r.minX - pad : (l.words[j - 1].maxX + r.minX) / 2, z = j == l.words.count - 1 ? r.maxX + pad : (r.maxX + l.words[j + 1].minX) / 2; at.words.append(CGRect(x: a, y: lo, width: z - a, height: hi - lo)) }
+                    for (j, e) in l.letters.enumerated() { at.letters.append((CGRect(x: 0, y: lo, width: size.width, height: hi - lo), j == l.letters.count - 1 ? e + pad : e)) } }
+                places.setObject(at, forKey: "\(t)|\(size)" as NSString)
+            }
+            if t.style != .plain, part != .text { let r = CGRect(x: x - pad, y: y - pad * 0.6, width: w + pad * 2, height: h + pad * 1.2); ns(t.barColor, 0.94).setFill(); NSBezierPath(roundedRect: r, xRadius: fs * 0.12, yRadius: fs * 0.12).fill() }
+            guard part != .bar else { return }; main.draw(with: CGRect(x: x, y: y + b.height, width: w, height: a.height), options: opt); if b != .zero { sub.draw(with: CGRect(x: x, y: y, width: w, height: b.height), options: opt) }
         }
     }
     static func caption(_ c: Caption, _ s: CaptionSettings, _ t: Double, _ size: CGSize) -> CIImage? {

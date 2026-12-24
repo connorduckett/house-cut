@@ -76,6 +76,8 @@ public enum TitleStyle: String, Codable, CaseIterable, Sendable { case plain, ba
 public struct TitleSettings: Codable, Equatable, Hashable, Sendable {
     public var text = "Title", subtitle = "", size = 0.08, style = TitleStyle.plain, font = "Avenir Next", bold = true
     public var color = RGB(1, 1, 1), barColor = RGB(0.467, 0.216, 0.427), align = 0
+    /// How the title arrives and leaves. A time of 0 picks one to suit the text.
+    public var enter = TextMove.none, exit = TextMove.none, enterTime = 0.0, exitTime = 0.0
     public init() {}
 }
 
@@ -99,14 +101,16 @@ public struct Clip: Codable, Identifiable, Equatable, Sendable {
     // Picture. x and y are fractions of the frame; crop values are fractions of the source.
     public var scale = 1.0, x = 0.0, y = 0.0, rotation = 0.0, opacity = 1.0, fill = false, flip = false
     public var cropLeft = 0.0, cropTop = 0.0, cropRight = 0.0, cropBottom = 0.0
-    public var color = ColorSettings(), mask: MaskSettings?, reframe: [FramePoint]?, title: TitleSettings?
+    public var color = ColorSettings(), mask: MaskSettings?, reframe: [FramePoint]?, title: TitleSettings?, motion: Motion?
+    /// Changing speed. While this is set, `speed` isn't used.
+    public var ramp: [RampPoint]?
     // Sound
     public var gain = 0.0, pan = 0.0, channelMode = ChannelMode.stereo, voice: VoiceSettings?
     // Both. `dissolve` blends in from the clip before.
     public var fadeIn = 0.0, fadeOut = 0.0, dissolve = 0.0
     public init() {}
     public var end: Double { start + duration }
-    public var outPoint: Double { inPoint + duration * speed }
+    public var outPoint: Double { source(at: duration) }
 }
 
 public struct Track: Codable, Identifiable, Equatable, Sendable {
@@ -198,10 +202,10 @@ public enum JSON {
     public static func value<T: Decodable>(_ t: T.Type, _ o: Any) throws -> T { try JSONDecoder().decode(t, from: JSONSerialization.data(withJSONObject: o)) }
     static func over(_ base: Object, _ top: Object) -> Object { base.merging(top) { a, b in if let a = a as? Object, let b = b as? Object { return over(a, b) }; return b } }
 
-    static let clip = object(Clip()), mask = object(MaskSettings()), title = object(TitleSettings()), voice = object(VoiceSettings())
+    static let clip = object(Clip()), mask = object(MaskSettings()), title = object(TitleSettings()), voice = object(VoiceSettings()), motion = object(Motion())
     static func fill(clip c: Object) -> Object {
         var c = over(clip, c)
-        for (k, d) in [("mask", mask), ("title", title), ("voice", voice)] { if let v = c[k] as? Object { c[k] = over(d, v) } }
+        for (k, d) in [("mask", mask), ("title", title), ("voice", voice), ("motion", motion)] { if let v = c[k] as? Object { c[k] = over(d, v) } }
         return c
     }
     public static func project(_ data: Data) throws -> Project {
@@ -219,11 +223,12 @@ public enum JSON {
     }
     /// Applies some settings to a clip. Unknown names and wrong types are errors, not silently dropped.
     public static func change(_ c: Clip, _ set: Object) throws -> Clip {
-        let optional = ["mask": mask, "title": title, "voice": voice], fixed: Set = ["id", "linkID", "mediaID", "multicamID", "reframe"]
+        let optional = ["mask": mask, "title": title, "voice": voice, "motion": motion], fixed: Set = ["id", "linkID", "mediaID", "multicamID", "reframe", "ramp"]
+        func known(_ k: String, _ d: Object, _ v: Any) throws { for (s, x) in v as? Object ?? [:] { guard let y = d[s] else { throw Problem("\"\(k)\" has no setting called \"\(s)\".") }; if let y = y as? Object { try known(s, y, x) } } }
         for (k, v) in set {
             if fixed.contains(k) { throw Problem("\"\(k)\" can't be set directly.") }
-            guard let known = (clip[k] as? Object) ?? optional[k] else { if clip[k] == nil { throw Problem("A clip has no setting called \"\(k)\".") }; continue }
-            for s in (v as? Object ?? [:]).keys where known[s] == nil { throw Problem("\"\(k)\" has no setting called \"\(s)\".") }
+            guard let d = (clip[k] as? Object) ?? optional[k] else { if clip[k] == nil { throw Problem("A clip has no setting called \"\(k)\".") }; continue }
+            try known(k, d, v)
         }
         var o = object(c); for (k, v) in set { if v is NSNull { o[k] = nil } else if let a = o[k] as? Object, let b = v as? Object { o[k] = over(a, b) } else { o[k] = v } }
         do { return try value(Clip.self, fill(clip: o)) } catch { throw Problem("Those settings couldn't be applied. Check the values: \(set)") }

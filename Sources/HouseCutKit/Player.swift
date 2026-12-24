@@ -22,7 +22,7 @@ import AVFoundation
     /// What has to match for the current playback to be kept.
     private static func shape(_ p: Project, _ cams: Bool, _ q: Int) -> String {
         let l = p.timeline; var s = "\(l.id)|\(l.width)x\(l.height)@\(l.fps)|\(cams)|\(q)|"
-        for (k, tracks) in [("v", l.video), ("a", l.audio)] { for t in tracks { s += k + (k == "v" && t.muted ? "-" : "+"); for c in t.clips { s += "\(c.start),\(c.duration),\(c.inPoint),\(c.speed),\(c.mediaID?.uuidString.prefix(8) ?? "")\(c.multicamID?.uuidString.prefix(8) ?? ""),\(cams && k == "v" ? 0 : c.angle),\(c.enabled),\(c.dissolve),\(c.title != nil),\(c.mask?.file ?? "");"; if k == "a", let v = c.voice, let m = p.source(c)?.media { s += FileManager.default.fileExists(atPath: Voice.file(m, v).path) ? "\(v.mode)\(v.amount)" : "dry" } } } }
+        for (k, tracks) in [("v", l.video), ("a", l.audio)] { for t in tracks { s += k + (k == "v" && t.muted ? "-" : "+"); for c in t.clips { s += "\(c.start),\(c.duration),\(c.inPoint),\(c.speed),\(c.ramp.map { "\($0)" } ?? ""),\(c.mediaID?.uuidString.prefix(8) ?? "")\(c.multicamID?.uuidString.prefix(8) ?? ""),\(cams && k == "v" ? 0 : c.angle),\(c.enabled),\(c.dissolve),\(c.title != nil),\(c.mask?.file ?? "");"; if k == "a", let v = c.voice, let m = p.source(c)?.media { s += FileManager.default.fileExists(atPath: Voice.file(m, v).path) ? "\(v.mode)\(v.amount)" : "dry" } } } }
         return s + p.media.map { ($0.playPath ?? $0.path) + ($0.online ? "" : "?") }.joined()
     }
     public func show(_ p: Project, cams: Bool) {

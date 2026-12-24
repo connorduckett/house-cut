@@ -59,7 +59,7 @@ public enum Media {
         guard let f = ffmpeg else { throw Problem("This needs ffmpeg. Install it with: brew install ffmpeg") }
         let p = Process(), e = Pipe(); p.executableURL = URL(fileURLWithPath: f); p.arguments = ["-y", "-nostdin", "-hide_banner", "-loglevel", "error"] + args; p.standardError = e; p.standardOutput = FileHandle.nullDevice
         try await withTaskCancellationHandler {
-            try p.run(); let d = await Task.detached { let d = e.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit(); return d }.value; try Task.checkCancellation()
+            let d = try await Task.detached { var d = Data(); try p.runToEnd { d = e.fileHandleForReading.readDataToEndOfFile() }; return d }.value; try Task.checkCancellation()
             guard p.terminationStatus == 0 else { throw Problem("ffmpeg couldn't finish. \(String(decoding: d.suffix(300), as: UTF8.self))") }
         } onCancel: { if p.isRunning { p.terminate() } }
     }
@@ -148,4 +148,9 @@ public enum Sync {
         var best = (0, -Float.infinity); for l in within ?? (-(a.count - 1)...(b.count - 1)) { let v = c[l < 0 ? n + l : l]; if v > best.1 { best = (l, v) } }
         let e = sqrt(vDSP.sumOfSquares(a)) * sqrt(vDSP.sumOfSquares(b)); return (best.0, e > 0 ? Double(best.1) / Double(e) / Double(4 * n) * 1 : 0)
     }
+}
+
+extension Process {
+    /// Runs until the program ends. `waitUntilExit` can miss the end when called from a background task, and then it waits forever.
+    public func runToEnd(_ meanwhile: () -> Void = {}) throws { let s = DispatchSemaphore(value: 0); terminationHandler = { _ in s.signal() }; try run(); meanwhile(); s.wait() }
 }

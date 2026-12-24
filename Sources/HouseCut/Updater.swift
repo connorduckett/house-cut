@@ -40,5 +40,5 @@ import HouseCutKit
         } catch { state = .failed(error is URLError ? "The download was interrupted. Check the internet connection." : error.localizedDescription) }
     }
     static func newer(_ a: String, than b: String) -> Bool { let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }; for i in 0..<max(x.count, y.count) { let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0; if p != q { return p > q } }; return false }
-    private nonisolated static func run(_ t: String, _ a: [String]) throws { let p = Process(); p.executableURL = URL(fileURLWithPath: t); p.arguments = a; p.standardError = FileHandle.nullDevice; try p.run(); p.waitUntilExit(); guard p.terminationStatus == 0 else { throw Problem("The download couldn't be verified.") } }
+    private nonisolated static func run(_ t: String, _ a: [String]) throws { let p = Process(); p.executableURL = URL(fileURLWithPath: t); p.arguments = a; p.standardError = FileHandle.nullDevice; try p.runToEnd(); guard p.terminationStatus == 0 else { throw Problem("The download couldn't be verified.") } }
 }

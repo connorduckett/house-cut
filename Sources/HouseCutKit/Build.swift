@@ -55,23 +55,38 @@ public struct BuildOptions {
 
 public actor Builder {
     public static let shared = Builder()
-    private struct Loaded { let asset: AVURLAsset, video: AVAssetTrack?, audio: AVAssetTrack?, videoRange, audioRange: CMTimeRange, turn: CGImagePropertyOrientation }
+    private struct Loaded { let asset: AVURLAsset, video: AVAssetTrack?, audio: AVAssetTrack?, videoRange, audioRange: CMTimeRange, turn: CGImagePropertyOrientation, format: String }
     private var cache: [String: Loaded] = [:]
     private func load(_ u: URL) async throws -> Loaded {
         let k = u.path + Media.key(u); if let l = cache[k] { return l }
         let a = Media.asset(u), t = try await a.load(.tracks), v = t.first { $0.mediaType == .video }, s = t.first { $0.mediaType == .audio }; var turn = CGImagePropertyOrientation.up
         if let m = try await v?.load(.preferredTransform) { let d = Int((atan2(m.b, m.a) * 180 / .pi).rounded()); turn = d == 90 ? .right : abs(d) == 180 ? .down : d == -90 ? .left : .up }
-        let l = Loaded(asset: a, video: v, audio: s, videoRange: try await v?.load(.timeRange) ?? .zero, audioRange: try await s?.load(.timeRange) ?? .zero, turn: turn); cache[k] = l; return l
+        let d = try await s?.load(.formatDescriptions).first?.audioStreamBasicDescription, format = d.map { "\($0.mSampleRate) \($0.mChannelsPerFrame) \($0.mFormatID) \($0.mFormatFlags) \($0.mBitsPerChannel)" } ?? ""
+        let l = Loaded(asset: a, video: v, audio: s, videoRange: try await v?.load(.timeRange) ?? .zero, audioRange: try await s?.load(.timeRange) ?? .zero, turn: turn, format: format); cache[k] = l; return l
     }
 
     /// One layer of the timeline spread over two composition tracks, so neighbours can overlap in a dissolve.
     private struct Pair { var tracks: [AVMutableCompositionTrack] = [], ends = [-1.0, -1.0] }
 
-    /// Puts source seconds [a, b) at timeline time `at`, stretched to `length`. Parts outside the file are left empty.
+    /// Puts a clip's source on a track, `shift` being file time minus clip time. A ramp goes in as short stretches, each at its own steady speed.
+    private func insert(_ t: AVMutableCompositionTrack, _ src: AVAssetTrack, _ have: CMTimeRange, _ c: Clip, shift: Double, extra: Double = 0, step: Double) throws -> Bool {
+        var any = false; for (a, b) in c.pieces(c.duration + extra, step: step) { let x = c.source(at: a) + shift, y = c.source(at: b) + shift; if try insert(t, src, have, x, y, at: c.start + a, speed: (y - x) / (b - a)) { any = true } }; return any
+    }
+    /// Puts source seconds [a, b) at timeline time `at`. Parts outside the file are left empty.
     private func insert(_ t: AVMutableCompositionTrack, _ src: AVAssetTrack, _ have: CMTimeRange, _ a: Double, _ b: Double, at: Double, speed: Double) throws -> Bool {
         let lo = max(a, have.start.seconds), hi = min(b, have.end.seconds); guard hi - lo > 0.001 else { return false }
         let r = Time.range(lo, hi), s = Time.cm(at + (lo - a) / speed); if t.timeRange.end.isValid, s > t.timeRange.end { t.insertEmptyTimeRange(CMTimeRange(start: t.timeRange.end, end: s)) }
         try t.insertTimeRange(r, of: src, at: s); if speed != 1 { t.scaleTimeRange(CMTimeRange(start: s, duration: r.duration), toDuration: Time.cm(at + (hi - a) / speed) - s) }; return true
+    }
+
+    /// A stretch of sound for the timeline: seconds `a` to `b` of a clip, from a file at `src`.
+    private struct Run { let file: Loaded, src: AVAssetTrack, a, b, from, to: Double }
+    /// Sound at any other speed than normal is stretched here first. The parts at normal speed come straight from the file.
+    private func runs(_ u: URL, _ l: Loaded, _ src: AVAssetTrack, _ c: Clip, shift: Double, extra: Double) async -> [Run] {
+        let len = c.duration + extra; func own(_ a: Double, _ b: Double) -> Run { Run(file: l, src: src, a: a, b: b, from: c.source(at: a) + shift, to: c.source(at: b) + shift) }
+        guard c.ramped || c.speed != 1 else { return [own(0, len)] }; let (a, b) = Stretch.zone(c, len)
+        guard b - a <= Stretch.longest, let f = try? await Stretch.render(u, c, a, b, shift: shift, have: l.audioRange, joins: b < len - 1e-4), let r = try? await load(f), let s = r.audio else { return c.pieces(len, step: 0.1).map { own($0.0, $0.1) } }
+        return (a > 1e-4 ? [own(0, a)] : []) + [Run(file: r, src: s, a: a, b: b, from: 0, to: b - a)] + (b < len - 1e-4 ? [own(b, len)] : [])
     }
 
     public func build(_ p: Project, _ opt: BuildOptions = .init()) async throws -> Built {
@@ -79,7 +94,7 @@ public actor Builder {
         func track(_ m: AVMediaType) -> AVMutableCompositionTrack { defer { nextID += 1 }; return comp.addMutableTrack(withMediaType: m, preferredTrackID: nextID)! }
         guard dur > 0 else { return Built(composition: comp, video: nil, mix: AVMutableAudioMix(), lanes: [], duration: 0, missing: []) }
         /// Extra tail each clip needs so the next one can dissolve over it.
-        func tail(_ c: Clip, _ next: Clip?) -> Double { guard let n = next, n.dissolve > 0, abs(n.start - c.end) < line.frame / 2 else { return 0 }; return min(n.dissolve, n.duration, max(0, (p.available(c) - c.outPoint) / c.speed)) }
+        func tail(_ c: Clip, _ next: Clip?) -> Double { guard let n = next, n.dissolve > 0, abs(n.start - c.end) < line.frame / 2 else { return 0 }; return min(n.dissolve, n.duration, max(0, p.available(c).isInfinite ? .infinity : c.local(of: p.available(c)) - c.duration)) }
 
         // A tiny black clip under everything keeps time running when there's only a title or a still.
         if opt.picture { let blank = try await load(Self.blank()), t = track(.video); if let v = blank.video { try t.insertTimeRange(blank.videoRange, of: v, at: .zero); t.scaleTimeRange(blank.videoRange, toDuration: Time.cm(dur)) } }
@@ -92,7 +107,7 @@ public actor Builder {
                 // While choosing cameras, every angle plays.
                 if opt.cams, let m = p.multicam(c.multicamID) {
                     for (k, a) in m.angles.enumerated() { guard let it = p.item(a.mediaID), it.hasVideo, let l = try? await load(it.url), let v = l.video else { continue }; let t = track(.video)
-                        if try insert(t, v, l.videoRange, c.inPoint + a.offset, c.outPoint + a.offset, at: c.start, speed: c.speed) { layers.append((c.start, c.end, Layer(clip: c, track: t.trackID, mask: nil, turn: l.turn, offset: a.offset, angle: k))) } }
+                        if try insert(t, v, l.videoRange, c, shift: a.offset, step: 0.05) { layers.append((c.start, c.end, Layer(clip: c, track: t.trackID, mask: nil, turn: l.turn, offset: a.offset, angle: k))) } }
                     continue
                 }
                 guard let (m, off) = p.source(c) else { missing.append(c.name); continue }
@@ -100,30 +115,35 @@ public actor Builder {
                 guard m.online, let l = try? await load(m.url), let v = l.video else { missing.append(m.name); continue }
                 while pair.tracks.count <= flip { pair.tracks.append(track(.video)) }
                 if pair.ends[flip] > c.start + 1e-4 { flip = 1 - flip; while pair.tracks.count <= flip { pair.tracks.append(track(.video)) } }
-                guard try insert(pair.tracks[flip], v, l.videoRange, c.inPoint + off, c.outPoint + off + extra * c.speed, at: c.start, speed: c.speed) else { continue }; pair.ends[flip] = end
+                guard try insert(pair.tracks[flip], v, l.videoRange, c, shift: off, extra: extra, step: 0.05) else { continue }; pair.ends[flip] = end
                 var layer = Layer(clip: c, track: pair.tracks[flip].trackID, mask: nil, turn: l.turn, offset: off)
                 if let k = c.mask, !k.file.isEmpty { let u = Folder.renders.appendingPathComponent(k.file)
                     if FileManager.default.fileExists(atPath: u.path), let ml = try? await load(u), let mv = ml.video { while masks.tracks.count <= flip { masks.tracks.append(track(.video)) }
-                        if try insert(masks.tracks[flip], mv, ml.videoRange, c.inPoint + off - k.from, c.outPoint + off + extra * c.speed - k.from, at: c.start, speed: c.speed) { layer.mask = masks.tracks[flip].trackID } } else { missing.append("\(c.name) mask") } }
+                        if try insert(masks.tracks[flip], mv, ml.videoRange, c, shift: off - k.from, extra: extra, step: 0.05) { layer.mask = masks.tracks[flip].trackID } } else { missing.append("\(c.name) mask") } }
                 layers.append((c.start, end, layer))
             }
         } }
 
         let solo = line.audio.contains(where: \.solo)
         for (n, tr) in line.audio.enumerated() {
-            var pair = Pair(), flip = 0, mine: [AudioLane] = []; let cs = tr.clips.filter(\.enabled)
-            func lane(_ k: Int) { while pair.tracks.count <= k { let t = track(.audio), l = AudioLane(track: n), q = AVMutableAudioMixInputParameters(track: t); l.level = tr.muted || (solo && !tr.solo) ? 0 : Float(pow(10, tr.gain / 20)); q.audioTapProcessor = l.tap(); q.audioTimePitchAlgorithm = .spectral; params.append(q); pair.tracks.append(t); mine.append(l) } }
+            // One hidden lane per sound format: a track that changes format partway goes silent on export. More when clips overlap in a dissolve.
+            var tracks: [AVMutableCompositionTrack] = [], ends: [Double] = [], formats: [String] = [], mine: [AudioLane] = []; let cs = tr.clips.filter(\.enabled)
+            func lane(_ f: String, _ start: Double) -> Int {
+                if let k = ends.indices.first(where: { formats[$0] == f && ends[$0] <= start + 1e-4 }) { return k }; let t = track(.audio), l = AudioLane(track: n), q = AVMutableAudioMixInputParameters(track: t); l.level = tr.muted || (solo && !tr.solo) ? 0 : Float(pow(10, tr.gain / 20)); q.audioTapProcessor = l.tap(); q.audioTimePitchAlgorithm = .spectral; params.append(q); tracks.append(t); ends.append(-1); formats.append(f); mine.append(l); return mine.count - 1
+            }
             for (i, c) in cs.enumerated() {
                 guard let (m, off) = p.source(c) else { missing.append(c.name); continue }; guard m.hasAudio else { continue }
                 var u = m.url; if let v = c.voice { let e = Voice.file(m, v); if FileManager.default.fileExists(atPath: e.path) { u = e } }
                 guard m.online, let l = try? await load(u), let a = l.audio else { missing.append(m.name); continue }
                 let prev = i > 0 ? cs[i - 1] : nil, next = i + 1 < cs.count ? cs[i + 1] : nil, extra = tail(c, next)
-                lane(flip); if pair.ends[flip] > c.start + 1e-4 { flip = 1 - flip; lane(flip) }
-                guard try insert(pair.tracks[flip], a, l.audioRange, c.inPoint + off, c.outPoint + off + extra * c.speed, at: c.start, speed: c.speed) else { continue }; pair.ends[flip] = c.end + extra
+                var used: [String: Int] = [:]
+                for r in await runs(u, l, a, c, shift: off, extra: extra) {
+                    let k = used[r.file.format] ?? lane(r.file.format, c.start); if try insert(tracks[k], r.src, r.file.audioRange, r.from, r.to, at: c.start + r.a, speed: (r.to - r.from) / (r.b - r.a)) { used[r.file.format] = k }
+                }; guard !used.isEmpty else { continue }; for k in used.values { ends[k] = c.end + extra }
                 // Cuts between unrelated sound get a few milliseconds of fade so they never click.
-                func joined(_ x: Clip?, _ y: Clip?) -> Bool { guard let x, let y else { return false }; return x.mediaID == y.mediaID && x.multicamID == y.multicamID && x.angle == y.angle && x.voice == y.voice && abs(x.end - y.start) < 1e-4 && abs(x.outPoint - y.inPoint) < 1e-3 && x.gain == y.gain }
+                func joined(_ x: Clip?, _ y: Clip?) -> Bool { guard let x, let y else { return false }; return x.mediaID == y.mediaID && x.multicamID == y.multicamID && x.angle == y.angle && x.voice == y.voice && abs(x.end - y.start) < 1e-4 && abs(x.outPoint - y.inPoint) < 1e-3 && x.gain == y.gain && x.ramped == y.ramped }
                 let soft = 0.004
-                mine[flip].pieces.append(.init(start: c.start, end: c.end + extra, fadeIn: max(c.fadeIn, c.dissolve, joined(prev, c) ? 0 : soft), fadeOut: max(c.fadeOut, extra, joined(c, next) ? 0 : soft), gain: Float(pow(10, c.gain / 20)), mode: c.channelMode, pan: Float(c.pan)))
+                for k in used.values { mine[k].pieces.append(.init(start: c.start, end: c.end + extra, fadeIn: max(c.fadeIn, c.dissolve, joined(prev, c) ? 0 : soft), fadeOut: max(c.fadeOut, extra, joined(c, next) ? 0 : soft), gain: Float(pow(10, c.gain / 20)), mode: c.channelMode, pan: Float(c.pan))) }
             }
             lanes += mine
         }

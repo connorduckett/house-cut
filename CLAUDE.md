@@ -16,7 +16,7 @@ H="/Applications/House Cut.app/Contents/MacOS/HouseCut"
 
 ## Code
 
-- `Sources/HouseCutKit`: the engine. `Model` (project format), `Edit` (timeline operations and the transcript), `Build` and `Render` (playback and compositing), `Voice`, `Subject` (masks, reframe), `Export`, `Store` (app state and undo), `Commands` (Claude's commands, socket, MCP).
+- `Sources/HouseCutKit`: the engine. `Model` (project format), `Edit` (timeline operations and the transcript), `Motion` (camera moves, speed ramps, title animation), `Stretch` (sound at changing speeds), `Build` and `Render` (playback and compositing), `Voice`, `Subject` (masks, reframe), `Export`, `Store` (app state and undo), `Commands` (Claude's commands, socket, MCP).
 - `Sources/HouseCut`: the interface. `Workspace` (layouts, shortcuts, actions), `TimelineCanvas`, `TextPanel`, `Panels`, `Root`, `Sheets`, `Updater`, `main`.
 - `Sources/Checks`: the tests, one section per area.
 - New project fields need a default so older projects still open. New user actions go through `Store` so they undo and Claude can use them.

@@ -66,21 +66,52 @@ struct InspectorPanel: View { @EnvironmentObject var store: Store; @ObservedObje
                 if c.title == nil { HStack { Toggle("Fill the frame", isOn: bind(v, \.fill, "Fill")); Toggle("Mirror", isOn: bind(v, \.flip, "Mirror")) }.toggleStyle(.checkbox).font(.system(size: 12))
                     if c.reframe != nil { HStack { Text("Following the speaker").font(.system(size: 12)).foregroundStyle(Theme.soft); Spacer(); Button("Stop following") { store.set(Set(v.map(\.id)), "Stop following") { $0.reframe = nil; $0.fill = true } }.buttonStyle(Soft()) } }
                     DisclosureGroup("Crop") { VStack(spacing: 8) { Dial(name: "Left", value: bind(v, \.cropLeft, "Crop"), range: 0...0.9, unit: "%", done: end); Dial(name: "Right", value: bind(v, \.cropRight, "Crop"), range: 0...0.9, unit: "%", done: end); Dial(name: "Top", value: bind(v, \.cropTop, "Crop"), range: 0...0.9, unit: "%", done: end); Dial(name: "Bottom", value: bind(v, \.cropBottom, "Crop"), range: 0...0.9, unit: "%", done: end) }.padding(.top, 6) }.font(.system(size: 12)) } }
+                MoveEditor(clips: v)
                 if c.title == nil, store.project.source(c)?.media.kind == .video { MaskEditor(clips: v) } }
             if let c = a.first { VoiceEditor(clip: c, ids: ids)
                 Section_(title: "Sound") { Dial(name: "Volume", value: bind(a, \.gain, "Volume"), range: -48...24, scale: 1, unit: " dB", digits: 1, done: end); Dial(name: "Pan", value: bind(a, \.pan, "Pan"), done: end); Picker("Channels", selection: bind(a, \.channelMode, "Channels")) { ForEach(ChannelMode.allCases, id: \.self) { Text($0.title).tag($0) } }.font(.system(size: 12)).controlSize(.small).help("Use Left or Right when the microphone is only on one side of the camera") } }
             let all = v + a; Section_(title: "Timing") { Dial(name: "Fade in", value: bind(all, \.fadeIn, "Fade"), range: 0...min(10, all[0].duration), scale: 1, unit: " s", digits: 2, done: end); Dial(name: "Fade out", value: bind(all, \.fadeOut, "Fade"), range: 0...min(10, all[0].duration), scale: 1, unit: " s", digits: 2, done: end); Dial(name: "Dissolve", value: bind(all, \.dissolve, "Dissolve"), range: 0...min(5, all[0].duration), scale: 1, unit: " s", digits: 2, done: end)
-                if all[0].title == nil { Text("Speed").font(.system(size: 11.5)).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading); HStack(spacing: 4) { ForEach([0.5, 1, 1.25, 1.5, 2], id: \.self) { s in Button(String(format: "%g×", s)) { store.editLine("Speed") { $0.setSpeed(ids, s) } }.buttonStyle(Soft(on: abs(all[0].speed - s) < 0.001, wide: true)) } } } }
+                if all[0].title == nil { Text("Speed").font(.system(size: 11.5)).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading); HStack(spacing: 4) { ForEach([0.5, 1, 1.25, 1.5, 2], id: \.self) { s in Button(String(format: "%g", s)) { store.editLine("Speed") { $0.setSpeed(ids, s) } }.buttonStyle(Soft(on: !all[0].ramped && abs(all[0].speed - s) < 0.001, wide: true)) } }; if store.project.source(all[0])?.media.kind != .image { RampEditor(clip: all[0], ids: ids) } } }
         } } } }
 }
 private struct TitleEditor: View { let id: UUID, title: TitleSettings; @EnvironmentObject var store: Store
     private func b<T>(_ k: WritableKeyPath<TitleSettings, T>) -> Binding<T> { Binding { store.line.find(id)?.clip.title?[keyPath: k] ?? title[keyPath: k] } set: { v in store.set([id], "Edit title", merge: "title\(id)") { $0.title?[keyPath: k] = v; $0.name = $0.title?.text.components(separatedBy: .newlines).first ?? "Title" } } }
+    /// Shows the time House Cut picked until one is set. Double-clicking the name goes back to that.
+    private func time(_ k: WritableKeyPath<TitleSettings, Double>, _ m: KeyPath<TitleSettings, TextMove>, _ out: Bool) -> Binding<Double> { Binding { let c = store.line.find(id)?.clip, t = c?.title ?? title; return t.time(t[keyPath: m], set: t[keyPath: k], in: c?.duration ?? 5, leaving: out) } set: { b(k).wrappedValue = $0 } }
     private func color(_ k: WritableKeyPath<TitleSettings, RGB>) -> Binding<Color> { Binding { let c = b(k).wrappedValue; return Color(.sRGB, red: c.r, green: c.g, blue: c.b) } set: { let n = NSColor($0).usingColorSpace(.sRGB) ?? .white; b(k).wrappedValue = RGB(n.redComponent, n.greenComponent, n.blueComponent) } }
     var body: some View { Section_(title: "Title") {
         TextField("Text", text: b(\.text), axis: .vertical).lineLimit(1...4).textFieldStyle(.roundedBorder); TextField("Second line", text: b(\.subtitle)).textFieldStyle(.roundedBorder)
         Picker("Style", selection: b(\.style)) { ForEach(TitleStyle.allCases, id: \.self) { Text($0.title).tag($0) } }; Picker("Font", selection: b(\.font)) { ForEach(NSFontManager.shared.availableFontFamilies, id: \.self) { Text($0).tag($0) } }; Dial(name: "Size", value: b(\.size), range: 0.02...0.3, reset: 0.08, digits: 1, done: store.endMerge)
         HStack { Toggle("Bold", isOn: b(\.bold)).toggleStyle(.checkbox); Spacer(); if title.style != .lowerThird { Picker("", selection: b(\.align)) { Image(systemName: "text.alignleft").tag(-1); Image(systemName: "text.aligncenter").tag(0); Image(systemName: "text.alignright").tag(1) }.pickerStyle(.segmented).labelsHidden().fixedSize() } }
         HStack { ColorPicker("Text", selection: color(\.color), supportsOpacity: false); if title.style != .plain { ColorPicker("Bar", selection: color(\.barColor), supportsOpacity: false) } }
+        Picker("Animate in", selection: b(\.enter)) { ForEach(TextMove.allCases, id: \.self) { Text($0.title).tag($0) } }; if title.enter != .none { Dial(name: "Time in", value: time(\.enterTime, \.enter, false), range: 0.1...4, reset: 0, scale: 1, unit: " s", digits: 1, done: store.endMerge) }
+        Picker("Animate out", selection: b(\.exit)) { ForEach(TextMove.allCases, id: \.self) { Text($0.title).tag($0) } }; if title.exit != .none { Dial(name: "Time out", value: time(\.exitTime, \.exit, true), range: 0.1...4, reset: 0, scale: 1, unit: " s", digits: 1, done: store.endMerge) }
+    }.font(.system(size: 12)).controlSize(.small) }
+}
+private struct MoveEditor: View { let clips: [Clip]; @EnvironmentObject var store: Store
+    private var ids: Set<UUID> { Set(clips.map(\.id)) }
+    private func b(_ k: WritableKeyPath<Motion, Double>) -> Binding<Double> { let d = clips[0].motion?[keyPath: k] ?? 0; return Binding { clips.first?.motion?[keyPath: k] ?? d } set: { v in store.set(ids, "Movement", merge: "move\(clips[0].id)") { $0.motion?[keyPath: k] = v } } }
+    private func framing(_ n: String, _ k: WritableKeyPath<Motion, Framing>) -> some View { VStack(spacing: 8) {
+        Dial(name: "\(n) size", value: b(k.appending(path: \.scale)), range: 0.5...3, reset: 1, unit: "%", done: store.endMerge); Dial(name: "Left to right", value: b(k.appending(path: \.x)), range: -1...1, digits: 1, done: store.endMerge); Dial(name: "Up and down", value: b(k.appending(path: \.y)), range: -1...1, digits: 1, done: store.endMerge) } }
+    var body: some View { Section_(title: "Movement") {
+        HStack { Menu(clips[0].motion == nil ? "Add a slow move" : "Change move") { ForEach(Motion.Preset.allCases, id: \.self) { p in Button(p.title) { store.set(ids, p.title) { $0.motion = p.motion } } } }.fixedSize(); Spacer(); if clips[0].motion != nil { Button("Remove") { store.set(ids, "Remove movement") { $0.motion = nil } }.buttonStyle(Soft()) } }
+        if clips[0].motion != nil { framing("Start", \.from); framing("End", \.to)
+            Picker("Pace", selection: Binding { clips.first?.motion?.ease ?? .steady } set: { e in store.set(ids, "Movement") { $0.motion?.ease = e } }) { ForEach(Ease.allCases, id: \.self) { Text($0.title).tag($0) } } }
+        else { Text("Zoom or drift gently across the whole clip.").font(.system(size: 11.5)).foregroundStyle(Theme.soft) }
+    }.font(.system(size: 12)).controlSize(.small) }
+}
+private struct RampEditor: View { let clip: Clip, ids: Set<UUID>; @EnvironmentObject var store: Store
+    private var points: [(Double, Double)] { (clip.ramp ?? []).map { (clip.start + clip.local(of: $0.t), $0.speed) } }
+    private func put(_ r: [RampPoint], _ merge: String = "") { store.editLine("Speed ramp", merge: merge) { $0.retime(ids) { $0.speed = 1; $0.ramp = r.isEmpty ? nil : r } } }
+    var body: some View { VStack(alignment: .leading, spacing: 8) {
+        HStack { Menu(clip.ramped ? "Change ramp" : "Add a speed ramp") { ForEach(RampPreset.allCases, id: \.self) { p in Button(p.title) { store.editLine(p.title) { $0.setRamp(ids, p.points(clip, at: store.time)) } } } }.fixedSize(); Spacer(); if clip.ramped { Button("Remove") { put([]) }.buttonStyle(Soft()) } }
+        if clip.ramped { let r = clip.ramp!
+            ForEach(Array(r.enumerated()), id: \.offset) { i, p in HStack(spacing: 4) {
+                Dial(name: Time.code(clip.start + clip.local(of: p.t), fps: store.line.fps), value: Binding { store.line.find(clip.id)?.clip.ramp.flatMap { $0.indices.contains(i) ? $0[i].speed : nil } ?? p.speed } set: { v in var n = store.line.find(clip.id)?.clip.ramp ?? r; guard n.indices.contains(i) else { return }; n[i].speed = v; put(n, "ramp\(clip.id)\(i)") }, range: 0.1...4, reset: 1, scale: 1, unit: "×", digits: 2, done: store.endMerge)
+                IconButton(icon: "minus.circle", help: "Remove this point", size: 11) { var n = r; n.remove(at: i); put(n) }.disabled(r.count < 3) } }
+            Button("Add a point at the playhead") { let l = store.time - clip.start; var n = r; n.append(RampPoint(t: clip.source(at: l), speed: clip.speed(at: l))); put(n.sorted { $0.t < $1.t }) }.buttonStyle(Soft()).disabled(store.time <= clip.start || store.time >= clip.end)
+            if let m = store.project.source(clip)?.media, m.kind == .video, m.fps * clip.slowest < store.line.fps * 0.75 { Text("This was shot at \(Int(m.fps.rounded())) frames a second, so the slowest part repeats frames. 60 or more slows down smoothly.").font(.system(size: 11.5)).foregroundStyle(Theme.soft).fixedSize(horizontal: false, vertical: true) }
+        }
     }.font(.system(size: 12)).controlSize(.small) }
 }
 private struct MaskEditor: View { let clips: [Clip]; @EnvironmentObject var store: Store; @ObservedObject var ui = UI.shared

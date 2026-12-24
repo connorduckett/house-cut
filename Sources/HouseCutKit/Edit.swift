@@ -30,8 +30,8 @@ extension Timeline {
     /// The part of a clip between two timeline times.
     static func slice(_ c: Clip, _ a: Double, _ b: Double) -> Clip {
         var n = c; let s = max(a, c.start), e = min(b, c.end)
-        n.inPoint = c.inPoint + (s - c.start) * c.speed; n.start = s; n.duration = e - s
-        if s > c.start + tiny { n.fadeIn = 0; n.dissolve = 0 }; if e < c.end - tiny { n.fadeOut = 0 }
+        n.inPoint = c.source(at: s - c.start); n.start = s; n.duration = e - s; if c.duration > 0 { n.motion?.keep((s - c.start) / c.duration, (e - c.start) / c.duration) }
+        if s > c.start + tiny { n.fadeIn = 0; n.dissolve = 0; n.title?.enter = .none }; if e < c.end - tiny { n.fadeOut = 0; n.title?.exit = .none }
         return n
     }
 
@@ -139,15 +139,17 @@ extension Timeline {
         for (r, c) in hits {
             let others = self[r].clips.filter { $0.id != c.id && !ids.contains($0.id) }
             if e == .leading {
-                d = min(d, c.duration - frame); let handle = room(c).isInfinite ? .infinity : c.inPoint / c.speed; d = max(d, -handle)
+                d = min(d, c.duration - frame); let handle = room(c).isInfinite ? .infinity : -c.local(of: 0); d = max(d, -handle)
                 if !ripple { d = max(d, (others.filter { $0.end <= c.start + Self.tiny }.map(\.end).max() ?? 0) - c.start) }
             } else {
-                d = max(d, frame - c.duration); d = min(d, max(0, (room(c) - c.outPoint) / c.speed))
+                d = max(d, frame - c.duration); d = min(d, max(0, room(c).isInfinite ? .infinity : c.local(of: room(c)) - c.duration))
                 if !ripple, let n = others.filter({ $0.start >= c.end - Self.tiny }).map(\.start).min() { d = min(d, n - c.end) }
             }
         }
         d = (d / frame).rounded(.towardZero) * frame; guard abs(d) > Self.tiny, let first = hits.first?.clip else { return 0 }
         let hit = Set(hits.map(\.clip.id))
+        // A trimmed clip still does its whole move and title animation, over its new length.
+        defer { for (_, c) in hits { update([c.id]) { n, _ in n.motion = c.motion; if let t = c.title { n.title?.enter = t.enter; n.title?.exit = t.exit } } } }
         if ripple && hits.allSatisfy({ self[$0.ref].ripple }) {   // every rippling track moves together, so sync holds
             switch (e, d > 0) {
             case (.leading, true): extract(first.start, first.start + d); return d
@@ -157,17 +159,25 @@ extension Timeline {
             }
         }
         update(hit) { c, _ in
-            if e == .leading { if c.multicamID != nil || c.mediaID != nil { c.inPoint = max(0, c.inPoint + d * c.speed) }; c.duration -= d; c.start = max(0, c.start + d) } else { c.duration += d }
+            if e == .leading { if c.multicamID != nil || c.mediaID != nil { c.inPoint = max(0, c.source(at: d)) }; c.duration -= d; c.start = max(0, c.start + d) } else { c.duration += d }
         }
         return d
     }
     /// Shows a different part of the source without moving the clip.
     public mutating func slip(_ ids: Set<UUID>, by dt: Double, room: (Clip) -> Double) {
-        update(ids) { c, _ in let top = room(c); guard top.isFinite else { return }; c.inPoint = min(max(0, c.inPoint + dt), max(0, top - c.duration * c.speed)) }
+        update(ids) { c, _ in let top = room(c); guard top.isFinite else { return }; let was = c.inPoint; c.inPoint = min(max(0, was + dt), max(0, top - (c.outPoint - was))); for i in (c.ramp ?? []).indices { c.ramp![i].t += c.inPoint - was } }
     }
     public mutating func setSpeed(_ ids: Set<UUID>, _ s: Double) {
-        let s = min(max(s, 0.1), 10), f = frame; var shift: (Double, Double)?
-        update(ids) { c, _ in let old = c.end; c.duration = max(1, (c.duration * c.speed / s / f).rounded()) * f; c.speed = s; if shift == nil { shift = (old, c.end - old) } }
+        let s = min(max(s, 0.1), 10); retime(ids) { $0.ramp = nil; $0.speed = s }
+    }
+    /// Speeds at timeline times, as the timeline is now. No points goes back to normal speed.
+    public mutating func setRamp(_ ids: Set<UUID>, _ p: [(Double, Double)]) {
+        let p = p.sorted { $0.0 < $1.0 }; retime(ids) { c in let old = c; c.speed = 1; c.ramp = p.isEmpty ? nil : p.map { RampPoint(t: old.source(at: $0.0 - old.start), speed: $0.1) } }
+    }
+    /// Changes how fast clips play the same stretch of source, and moves what follows to fit.
+    public mutating func retime(_ ids: Set<UUID>, _ change: (inout Clip) -> Void) {
+        let f = frame; var shift: (Double, Double)?
+        update(ids) { c, _ in guard c.title == nil else { return }; let old = c.end, out = c.outPoint; change(&c); c.duration = max(1, (c.local(of: out) / f).rounded()) * f; if shift == nil { shift = (old, c.end - old) } }
         guard let (at, d) = shift, abs(d) > Self.tiny else { return }
         for r in refs where !self[r].locked && self[r].ripple { for i in self[r].clips.indices where !ids.contains(self[r].clips[i].id) && self[r].clips[i].start >= at - Self.tiny { self[r].clips[i].start = snap(self[r].clips[i].start + d) } }
     }
@@ -193,7 +203,7 @@ extension Project {
                 let a = c.inPoint + off, b = c.outPoint + off
                 for i in Self.first(w, endingAfter: a)..<w.count {
                     if w[i].start >= b { break }; let mid = (w[i].start + w[i].end) / 2; if mid < a || mid >= b { continue }
-                    let s = c.start + (max(a, w[i].start) - a) / c.speed, e = c.start + (min(b, w[i].end) - a) / c.speed
+                    let s = c.start + c.local(of: max(a, w[i].start) - off), e = c.start + c.local(of: min(b, w[i].end) - off)
                     if taken.contains(where: { $0.0 < e && $0.1 > s }) { continue }
                     out.append(Spoken(text: w[i].text, start: s, end: e, clip: c.id, media: m.id, index: i))
                 }
