@@ -168,7 +168,7 @@ public enum Look {
     // MARK: Text
 
     static func ns(_ c: RGB, _ a: CGFloat = 1) -> NSColor { NSColor(colorSpace: .sRGB, components: [c.r, c.g, c.b, a], count: 4) }
-    static func font(_ name: String, _ s: CGFloat, bold: Bool) -> NSFont { let d = NSFontDescriptor(fontAttributes: [.family: name]); let f = NSFont(descriptor: bold ? d.withSymbolicTraits(.bold) : d, size: s) ?? .systemFont(ofSize: s, weight: bold ? .bold : .regular); return f }
+    static func font(_ name: String, _ s: CGFloat, bold: Bool) -> NSFont { let d = NSFontDescriptor(fontAttributes: [.family: name]); let f = (bold ? NSFont(descriptor: d.withSymbolicTraits(.bold), size: s).flatMap { $0.familyName == NSFont(descriptor: d, size: s)?.familyName ? $0 : nil } : nil) ?? NSFont(descriptor: d, size: s) ?? .systemFont(ofSize: s, weight: bold ? .bold : .regular); return f }
     private static func draw(_ size: CGSize, key: String, _ f: () -> Void) -> CIImage {
         let k = key as NSString; if let i = texts.object(forKey: k) { return i }
         let w = max(1, Int(size.width)), h = max(1, Int(size.height)); guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return CIImage.empty() }

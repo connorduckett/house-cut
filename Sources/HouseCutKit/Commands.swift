@@ -21,7 +21,7 @@ import AppKit
     {"do":"track","track":"A2","gain":-12,"mute":true,"solo":false,"lock":false,"ripple":false,"name":"Music"}   ripple false holds a music bed still while the rest is cut
     {"do":"text","from":0,"to":60}           what is said, as numbered words; [1.4s] marks a pause. Numbers change after every edit, so read again before the next one
     {"do":"cutText","words":[[12,18],[40,40]]} or "phrases":["you know"]   deletes those words and their picture   {"do":"moveText","words":[12,18],"before":3}
-    {"do":"fixText","word":12,"text":"Ephesians"}   {"do":"fillers"}   {"do":"pauses","over":1,"to":0.4}   {"do":"transcribe","media":id}
+    {"do":"fixText","word":12,"text":"Ephesians"} ("" drops a stray word from the text and captions, not the sound)   {"do":"fillers"}   {"do":"pauses","over":1,"to":0.4}   {"do":"transcribe","media":id}
     {"do":"voice","on":...,"mode":"enhance|isolate|off","amount":100}
     {"do":"mask","on":id,"at":3,"point":[0.5,0.4],"effect":"blurBackground"}   point is on the finished frame, from the top left; leave it out to keep every person
     {"do":"autoColor","on":...}   {"do":"reframe","shape":"9:16|1:1|4:5|16:9"}   makes a new timeline that follows the speaker
@@ -100,7 +100,7 @@ import AppKit
             for p in c["phrases"] as? [String] ?? [] { let f = find(p, all); if f.isEmpty { throw Problem("\"\(p)\" isn't said on the timeline.") }; x += f }; guard !x.isEmpty else { throw Problem("Give \"words\" or \"phrases\".") }
             s.editLine("Delete text") { $0.extract(x.map { Project.span(all, $0) }) }; return ["ok": true, "removed": x.map { all[$0].map(\.text).joined(separator: " ") }]
         case "moveText": let all = s.project.spoken(); guard let w = c["words"] as? [Int], w.count == 2, w[0] >= 0, w[0] <= w[1], w[1] < all.count, let b = c["before"] as? Int, b >= 0, b <= all.count, !(w[0]...(w[1] + 1)).contains(b) else { throw Problem("Give \"words\":[first,last] and \"before\", a word outside that range.") }; s.moveWords(all, w[0]..<(w[1] + 1), before: b); return ok
-        case "fixText": let all = s.project.spoken(); guard let i = c["word"] as? Int, all.indices.contains(i), !all[i].isPause else { throw Problem("There's no word with that number.") }; s.fixWord(all[i], try text(c, "text")); return ok
+        case "fixText": let all = s.project.spoken(); guard let i = c["word"] as? Int, all.indices.contains(i), !all[i].isPause else { throw Problem("There's no word with that number.") }; guard let n = c["text"] as? String else { throw Problem("\"text\" is missing.") }; s.fixWord(all[i], n); return ok
         case "fillers": return ["ok": true, "removed": s.removeFillers()]
         case "pauses": return ["ok": true, "shortened": s.shortenPauses(over: Time.parse(c["over"]) ?? 1, to: Time.parse(c["to"]) ?? 0.4)]
         case "transcribe": let id = try media(c["media"]); await s.transcribe(id)?.value; try failure(); return ["words": s.project.item(id)?.words?.count ?? 0]

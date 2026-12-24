@@ -108,10 +108,23 @@ public enum Transcriber {
     }
     /// The recogniser counts a pause as part of the next word. Pull each word in to where its sound really starts and ends.
     static func tighten(_ w: [Word], _ env: [Float]) -> [Word] {
-        guard env.count > 20 else { return w }; let s = env.sorted(), floor = s[s.count / 10], loud = s[s.count * 9 / 10], gate = floor + (loud - floor) * 0.12
-        return w.map { w in var a = Int(w.start * 100), b = min(env.count, Int((w.end * 100).rounded(.up))); let a0 = a; guard a >= 0, b - a > 12 else { return w }
+        guard env.count > 20 else { return w }; let s = env.sorted(), floor = s[s.count / 10], loud = s[s.count * 9 / 10], gate = floor + (loud - floor) * 0.12, faint = floor * 1.5 + (loud - floor) * 0.015
+        // After a pause the recogniser can also give the end of one word to the next. No word holds a silence of a quarter second, so hand the first part back.
+        var w = w; for k in w.indices {
+            let a = max(0, Int(w[k].start * 100)), b = min(env.count, Int((w[k].end * 100).rounded(.up))); guard b - a > 30 else { continue }; var best = (0, 0), from: Int?
+            for i in a..<b { if env[i] <= gate { if from == nil { from = i } } else { if let f = from, f > a, i - f > best.1 - best.0 { best = (f, i) }; from = nil } }
+            guard best.1 - best.0 >= 25 else { continue }; let before = best.0 - a, after = b - best.1
+            // Punctuation says which side the pause is on; without it, the longer part is the word.
+            let ends = { (t: String) in ".?!,;:".contains(t.last ?? " ") }, mine = k > 0 && ends(w[k - 1].text) ? false : ends(w[k].text) ? true : before >= after * 2
+            if k > 0, w[k].start - w[k - 1].end < 0.4, !mine { w[k - 1].end = Double(best.0) / 100; w[k].start = Double(max(best.0, best.1 - 4)) / 100 }
+            else if mine { w[k].end = Double(best.0) / 100; if k + 1 < w.count, w[k + 1].start - Double(b) / 100 < 0.4 { w[k + 1].start = Double(best.1) / 100 } }
+        }
+        w = w.map { w in var a = Int(w.start * 100), b = min(env.count, Int((w.end * 100).rounded(.up))); let a0 = a; guard a >= 0, b - a > 12 else { return w }
             // Skip a leading silence of 80 ms or more; a shorter one is a consonant closing.
             var i = a, last = a; while i < b { if env[i] > gate { if i - last >= 8, last == a0 { a = max(a0, i - 4) }; break }; i += 1 }; if i >= b { return w }; last = i
             var j = b - 1; while j > a, env[j] <= gate { j -= 1 }; if b - j > 12 { b = min(b, j + 8) }; return b - a >= 5 ? Word(text: w.text, start: Double(a) / 100, end: Double(b) / 100) : w }
+        // And a word isn't over while its sound carries on into the gap before the next one.
+        for k in w.indices { let stop = min(env.count, k + 1 < w.count ? Int(w[k + 1].start * 100) : env.count, Int(w[k].end * 100) + 120); var j = Int(w[k].end * 100); var quiet = 0; while j < stop, quiet < 30, env[j] > faint { quiet = env[j] > gate ? 0 : quiet + 1; j += 1 }; w[k].end = max(w[k].end, Double(min(stop, j + 3)) / 100) }
+        return w
     }
 }

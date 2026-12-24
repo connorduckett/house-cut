@@ -113,7 +113,8 @@ public struct Job: Identifiable, Equatable { public let id: UUID; public var tit
         edit(insert ? "Insert" : "Place") { p in
             let first = cam.flatMap { p.item($0.angles.first { p.item($0.mediaID)?.hasVideo == true }?.mediaID) } ?? item
             if p.timeline.adoptsFirstClip, let f = first, f.kind == .video { p.timeline.width = max(16, f.width / 2 * 2); p.timeline.height = max(16, f.height / 2 * 2); if f.fps >= 10 { p.timeline.fps = min(60, f.fps) }; p.timeline.adoptsFirstClip = false }
-            var l = p.timeline; var c = Clip(); c.name = cam?.name ?? item!.name; if cam != nil { c.multicamID = id } else { c.mediaID = id }; c.start = l.snap(t); c.inPoint = a; c.duration = max(l.frame, floor((b - a) / l.frame + 0.001) * l.frame)
+            var l = p.timeline; var c = Clip(); c.name = cam?.name ?? item!.name; if cam != nil { c.multicamID = id } else { c.mediaID = id }; c.start = l.snap(t); c.inPoint = a; // End on the frame nearest the time asked for, so clips laid back to back meet; never run past the source.
+            c.duration = max(l.frame, min(l.snap(t + b - a) - c.start, floor((max(b, full) - a) / l.frame + 0.001) * l.frame))
             let link = pic && snd && video != nil && audio != nil ? UUID() : nil; c.linkID = link; if insert { l.insertGap(at: c.start, c.duration) }
             if pic, let v = video { var x = c; x.id = UUID(); l.place(x, on: .init(.video, v)); ids.insert(x.id) }; if snd, let s = audio { var x = c; x.id = UUID(); if let cam { x.angle = cam.audioAngle }; l.place(x, on: .init(.audio, s)); ids.insert(x.id) }
             p.timeline = l
