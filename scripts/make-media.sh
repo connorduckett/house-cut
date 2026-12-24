@@ -1,0 +1,16 @@
+#!/bin/bash
+# Makes the short test clips the checks use, in build/media. Needs ffmpeg. Skips what's already there.
+set -euo pipefail; cd "$(dirname "$0")/.."; M=build/media; mkdir -p $M; F="ffmpeg -y -nostdin -loglevel error"
+[ -f $M/done ] && exit 0
+say -o $M/talk.aiff "Good morning church. Welcome to the house. Today we are going to talk about grace. Um, grace is not something that you earn. It is a gift. Let me say that again. Grace is a gift, and it changes everything about how we live. Now turn with me to the book of Ephesians, chapter two."
+$F -i $M/talk.aiff -ar 48000 -ac 2 $M/talk.wav &
+$F -i $M/talk.aiff -f lavfi -i "anoisesrc=color=pink:amplitude=0.05:r=48000" -filter_complex "[0]aresample=48000[s];[s]aecho=0.8:0.6:60|110:0.35|0.2[e];[e][1]amix=inputs=2:duration=first:normalize=0,pan=stereo|c0=c0|c1=c0" $M/noisy.wav &
+$F -f lavfi -i "sine=frequency=1000:sample_rate=48000:duration=10" -af "volume=0.8,pan=stereo|c0=c0|c1=0*c0" $M/tone.wav &
+$F -f lavfi -i "color=c=0x808080:s=1280x720:r=30:d=4" -c:v libx264 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 $M/gray.mp4 &
+$F -f lavfi -i "color=c=0xC03020:s=1280x720:r=30:d=4" -vf "scale=out_color_matrix=bt709" -c:v libx264 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 $M/red.mp4 &
+wait
+# Two cameras of the same talk: B starts 2.35 s later and is noisier. Each picture counts its own frames.
+$F -f lavfi -i "testsrc2=s=1920x1080:r=30000/1001:d=19" -i $M/talk.wav -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 192k -shortest $M/camA.mov &
+$F -f lavfi -i "testsrc=s=1920x1080:r=30000/1001:d=16" -ss 2.35 -i $M/noisy.wav -map 0:v -map 1:a -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 192k -shortest $M/camB.mov &
+$F -f lavfi -i "testsrc2=s=640x360:r=24:d=3" -f lavfi -i "sine=440:d=3" -c:v libvpx-vp9 -deadline realtime -c:a libopus $M/web.webm &
+wait; touch $M/done

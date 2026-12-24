@@ -1,0 +1,84 @@
+import SwiftUI
+import AVFoundation
+import HouseCutKit
+
+struct Root: View { @ObservedObject var ui = UI.shared; @ObservedObject var store = UI.shared.store; @ObservedObject var up = Updater.shared
+    var body: some View { VStack(spacing: 0) { TopBar(); Theme.line.frame(height: 1); GeometryReader { g in let s = ui.space.sizes, th = min(max(140, s["timeline"] ?? 330), g.size.height - 200)
+        if ui.bare { Viewer() } else { VStack(spacing: 0) {
+            HStack(spacing: 0) { if has(.left) { Tabs(area: .left).frame(width: min(s["left"] ?? 300, g.size.width * 0.45)); Grip(key: "left", vertical: true, sign: 1) }; Viewer().frame(maxWidth: .infinity, maxHeight: .infinity); if has(.right) { Grip(key: "right", vertical: true, sign: -1); Tabs(area: .right).frame(width: min(s["right"] ?? 300, g.size.width * 0.35)) } }
+            Grip(key: "timeline", vertical: false, sign: -1)
+            HStack(spacing: 0) { VStack(spacing: 0) { Tools(); Theme.line.frame(height: 1); TimelineArea() }; if has(.bottom) { Grip(key: "bottom", vertical: true, sign: -1); Tabs(area: .bottom).frame(width: min(s["bottom"] ?? 230, g.size.width * 0.45)) } }.frame(height: th)
+        } } } }.background(Theme.ground).foregroundStyle(Theme.text).environmentObject(store).preferredColorScheme(.dark).frame(minWidth: 1040, minHeight: 640).ignoresSafeArea()
+        .overlay(alignment: .bottomTrailing) { Jobs().environmentObject(store).padding(14) }
+        .sheet(item: $ui.sheet) { s in Group { switch s { case .export: ExportSheet(); case .reframe: ReframeSheet(); case .multicam: MulticamSheet(); case .saveWorkspace: WorkspaceSheet(); case .timeline: TimelineSheet() } }.environmentObject(store).preferredColorScheme(.dark) } }
+    private func has(_ a: Area) -> Bool { !(ui.space.panels[a.rawValue] ?? []).isEmpty }
+}
+private struct Grip: View { let key: String, vertical: Bool, sign: Double; @ObservedObject var ui = UI.shared; @State private var from: Double?
+    var body: some View { Theme.line.frame(width: vertical ? 1 : nil, height: vertical ? nil : 1).overlay { Color.clear.frame(width: vertical ? 9 : nil, height: vertical ? nil : 9).contentShape(.rect).pointerStyle(vertical ? .columnResize : .rowResize).gesture(DragGesture(coordinateSpace: .global).onChanged { v in let f = from ?? ui.space.sizes[key] ?? 300; from = f; ui.space.sizes[key] = min(900, max(180, f + (vertical ? v.translation.width : v.translation.height) * sign)) }.onEnded { _ in from = nil }) }.zIndex(5) }
+}
+private struct Tabs: View { let area: Area; @ObservedObject var ui = UI.shared
+    var body: some View { let all = ui.space.panels[area.rawValue] ?? [], front = ui.space.front[area.rawValue] ?? all.first; VStack(spacing: 0) {
+        HStack(spacing: 2) { ForEach(all) { p in Button { ui.space.front[area.rawValue] = p } label: { Label(p.title, systemImage: p.icon).labelStyle(.titleOnly).font(.system(size: 12, weight: p == front ? .semibold : .medium)).foregroundStyle(p == front ? Theme.text : Theme.soft).padding(.horizontal, 10).frame(height: 30).overlay(alignment: .bottom) { if p == front { Theme.base.frame(height: 2) } }.contentShape(.rect) }.buttonStyle(.plain).contextMenu { ForEach(Area.allCases.filter { $0 != area }, id: \.self) { a in Button("Move to \(a.title)") { ui.move(p, to: a) } }; Button("Hide \(p.title)") { ui.move(p, to: nil) } }.draggable(p.rawValue) }; Spacer(minLength: 0) }.padding(.horizontal, 4).background(Theme.panel).dropDestination(for: String.self) { s, _ in guard let p = s.first.flatMap(Panel.init) else { return false }; ui.move(p, to: area); return true }
+        Theme.line.frame(height: 1); Group { switch front { case .media: MediaPanel(); case .text: TextPanel(); case .inspector: InspectorPanel(); case .color: ColorPanel(); case .sound: MixerPanel(); case .cameras: CamerasPanel(); case .scopes: ScopesPanel(); case nil: Color.clear } }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }.background(Theme.panel).clipped() }
+}
+private struct TopBar: View { @ObservedObject var ui = UI.shared; @EnvironmentObject var store: Store; @ObservedObject var up = Updater.shared
+    var body: some View { HStack(spacing: 10) { Spacer().frame(width: 68)
+        Mark().frame(width: 17, height: 20); Text(store.title + (store.dirty ? " (edited)" : "")).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+        Menu { ForEach(Array(store.project.timelines.enumerated()), id: \.element.id) { i, t in Button { store.edit("Switch timeline") { $0.active = i } } label: { if i == store.project.active { Label(t.name, systemImage: "checkmark") } else { Text(t.name) } } }; Divider(); Button("New Timeline") { store.edit("New timeline") { $0.timelines.append(Timeline(name: "Timeline \($0.timelines.count + 1)")); $0.active = $0.timelines.count - 1 } }; Button("Timeline Settings…") { ui.sheet = .timeline }; if store.project.timelines.count > 1 { Button("Delete This Timeline") { store.edit("Delete timeline") { $0.timelines.remove(at: $0.active); $0.active = max(0, $0.active - 1) } } } } label: { Text(verbatim: "\(store.line.name)  \(store.line.width)×\(store.line.height)").font(.system(size: 12)) }.menuStyle(.borderlessButton).fixedSize()
+        Spacer()
+        Menu { ForEach(Workspace.builtIn + ui.saved) { w in Button(w.name) { ui.apply(w) } }; Divider(); Menu("Show Panel") { ForEach(Panel.allCases) { p in Button(p.title) { ui.show(p) } } }; Button("Save Workspace…") { ui.sheet = .saveWorkspace }; if !ui.saved.isEmpty { Menu("Delete Workspace") { ForEach(ui.saved) { w in Button(w.name) { ui.removeWorkspace(w.name) } } } } } label: { Label(ui.space.name, systemImage: "rectangle.3.group").font(.system(size: 12)) }.menuStyle(.borderlessButton).fixedSize().help("Workspaces")
+        if case .available(let r) = up.state { Button("Update to \(r.version)") { AppDelegate.shared?.settings() }.buttonStyle(Soft(on: true)) }
+        Button("Export") { ui.run(.export) }.buttonStyle(Soft(on: true)).disabled(store.line.duration == 0)
+    }.padding(.horizontal, 12).frame(height: 40).background(Theme.panel).background(Drag()) }
+}
+private struct Drag: NSViewRepresentable { final class V: NSView { override var mouseDownCanMoveWindow: Bool { true } }; func makeNSView(context: Context) -> NSView { V() }; func updateNSView(_ v: NSView, context: Context) {} }
+/// The logo, drawn from the same shapes as docs/logo/mark.svg.
+struct Mark: View { var body: some View { Canvas { g, s in let k = min(s.width / 552, s.height / 652); func r(_ x: Double, _ y: Double, _ w: Double, _ h: Double, _ c: Color) { g.fill(Path(roundedRect: CGRect(x: (x - 236) * k, y: (y - 170) * k, width: w * k, height: h * k), cornerRadius: 9 * k), with: .color(c)) }; func p(_ a: [(Double, Double)], _ c: Color) { var q = Path(); q.addLines(a.map { CGPoint(x: ($0.0 - 236) * k, y: ($0.1 - 170) * k) }); q.closeSubpath(); g.fill(q, with: .color(c)) }
+    r(495, 190, 34, 612, Theme.tint); r(434, 254, 156, 34, Theme.tint); p([(473, 350), (473, 794), (256, 794), (256, 524)], Theme.base); p([(551, 350), (768, 524), (768, 570), (551, 570)], Theme.tone); r(551, 594, 217, 90, Theme.base); r(551, 708, 146, 86, Theme.shade) }.accessibilityHidden(true) } }
+private struct Tools: View { @ObservedObject var ui = UI.shared; @EnvironmentObject var store: Store
+    private func tip(_ a: Action, _ s: String? = nil) -> String { (s ?? a.label) + ((ui.keys[a] ?? "").isEmpty ? "" : " (\(Keys.pretty(ui.keys[a]!)))") }
+    var body: some View { HStack(spacing: 2) {
+        IconButton(icon: "cursorarrow", help: tip(.select), on: !ui.blade) { ui.blade = false }; IconButton(icon: "scissors", help: tip(.blade), on: ui.blade) { ui.blade = true }; IconButton(icon: "arrow.right.and.line.vertical.and.arrow.left", help: tip(.snap), on: store.snapping) { store.snapping.toggle() }; IconButton(icon: "link", help: "Select picture and sound together", on: ui.linked) { ui.linked.toggle() }; Divider().frame(height: 14).padding(.horizontal, 4)
+        IconButton(icon: "square.split.2x1", help: tip(.split)) { ui.run(.split) }; IconButton(icon: "delete.left", help: tip(.rippleDelete)) { ui.run(.rippleDelete) }; IconButton(icon: "square.on.square.intersection.dashed", help: tip(.dissolve)) { ui.run(.dissolve) }; IconButton(icon: "textformat", help: tip(.title)) { ui.run(.title) }; IconButton(icon: "mappin", help: tip(.marker)) { ui.run(.marker) }; Divider().frame(height: 14).padding(.horizontal, 4)
+        Button("Enhance speech") { ui.run(.enhance) }.buttonStyle(Soft()).disabled(store.selection.isEmpty).help(tip(.enhance, "Clean up noise and echo in the selected clips")); Button("Mask") { ui.run(.mask) }.buttonStyle(Soft()).disabled(store.line.duration == 0).help(tip(.mask, "Follow a person or object")).padding(.leading, 4); Button("Reframe") { ui.run(.reframe) }.buttonStyle(Soft()).disabled(store.line.duration == 0).help(tip(.reframe, "Make a vertical or square version that follows the speaker")).padding(.leading, 4)
+        Spacer(); IconButton(icon: "minus.magnifyingglass", help: tip(.zoomOut)) { ui.run(.zoomOut) }; IconButton(icon: "plus.magnifyingglass", help: tip(.zoomIn)) { ui.run(.zoomIn) }; IconButton(icon: "arrow.left.and.right.square", help: tip(.fit)) { ui.run(.fit) }
+    }.padding(.horizontal, 8).frame(height: 34).background(Theme.panel) }
+}
+private struct Jobs: View { @EnvironmentObject var store: Store
+    var body: some View { VStack(alignment: .trailing, spacing: 8) {
+        if let n = store.notice { HStack(alignment: .top, spacing: 10) { Text(n).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled); IconButton(icon: "xmark", help: "Dismiss", size: 10) { store.notice = nil } }.box().task(id: n) { try? await Task.sleep(for: .seconds(8)); if !Task.isCancelled, store.notice == n { store.notice = nil } } }
+        ForEach(store.jobs.prefix(4)) { j in HStack(spacing: 10) { VStack(alignment: .leading, spacing: 5) { Text(j.title).font(.system(size: 12, weight: .medium)).lineLimit(1); if let e = j.error { Text(e).font(.system(size: 11.5)).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true) } else { ProgressView(value: j.progress).tint(Theme.base).controlSize(.small) } }; IconButton(icon: "xmark", help: j.error == nil ? "Cancel" : "Dismiss", size: 10) { store.dismiss(j.id) } }.box() }; if store.jobs.count > 4 { Text("and \(store.jobs.count - 4) more").font(.system(size: 11.5)).foregroundStyle(Theme.soft).padding(.horizontal, 8).padding(.vertical, 3).background(Theme.raised, in: .capsule) }
+    } }
+}
+private extension View { func box() -> some View { self.padding(10).frame(width: 300, alignment: .leading).background(Theme.raised, in: .rect(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line)).shadow(color: .black.opacity(0.4), radius: 10, y: 4) } }
+
+// MARK: Viewer
+
+private struct Screen: NSViewRepresentable { let player: AVPlayer
+    final class V: NSView { let l = AVPlayerLayer(); override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; layer = l; l.videoGravity = .resizeAspect; l.backgroundColor = NSColor.black.cgColor }; required init?(coder: NSCoder) { fatalError() } }
+    func makeNSView(context: Context) -> V { let v = V(); v.l.player = player; return v }; func updateNSView(_ v: V, context: Context) { if v.l.player !== player { v.l.player = player } }
+}
+struct Viewer: View { @ObservedObject var ui = UI.shared; @EnvironmentObject var store: Store; @ObservedObject var player = UI.shared.store.player; @ObservedObject var source = UI.shared.source; @State private var was: (Double, Double)?
+    private var src: Bool { ui.showSource && source.item != nil }
+    private var shape: CGFloat { src ? CGFloat(max(1, source.item!.width)) / CGFloat(max(1, source.item!.height)) : CGFloat(store.line.width) / CGFloat(store.line.height) }
+    var body: some View { VStack(spacing: 0) {
+        ZStack { Theme.ground; ZStack { if src { if source.item!.kind == .image { AsyncImage(url: source.item!.url) { $0.resizable().scaledToFit() } placeholder: { Color.black } } else if source.item!.hasVideo { Screen(player: source.av) } else { Hint(icon: "waveform", title: source.item!.name, text: "Audio only") } } else { Screen(player: player.av); Overlay_() } }.aspectRatio(shape, contentMode: .fit).padding(12)
+            if !src, !player.missing.isEmpty { VStack { Spacer(); Text("Missing: \(player.missing.prefix(3).joined(separator: ", ")). Right-click it in the media bin to relink.").font(.system(size: 12)).padding(8).background(Theme.raised, in: .rect(cornerRadius: 6)).foregroundStyle(Theme.warn).padding(20) } }
+            if ui.masking { VStack { HStack { Text("Click the person or object to follow").font(.system(size: 13, weight: .medium)); Button("Cancel") { ui.masking = false }.buttonStyle(Soft()) }.padding(10).background(Theme.raised, in: .rect(cornerRadius: 8)).padding(20); Spacer() } } }
+        if src { SourceBar() }
+        HStack(spacing: 4) { Text(Time.code(src ? source.time : player.time, fps: src ? max(24, source.item!.fps) : store.line.fps)).font(.system(size: 13, weight: .medium).monospacedDigit()).foregroundStyle(Theme.tint).frame(width: 100, alignment: .leading); if source.item != nil { Picker("", selection: $ui.showSource) { Text("Source").tag(true); Text("Timeline").tag(false) }.pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small) }
+            Spacer(); IconButton(icon: "backward.end", help: "Go to start") { ui.run(.start) }; IconButton(icon: "backward.frame", help: "Back one frame") { ui.run(.stepBack) }; IconButton(icon: (src ? source.playing : player.playing) ? "pause.fill" : "play.fill", help: "Play or pause (Space)", size: 17) { ui.run(.play) }; IconButton(icon: "forward.frame", help: "Forward one frame") { ui.run(.stepForward) }; IconButton(icon: "forward.end", help: "Go to end") { ui.run(.end) }; Spacer()
+            Button("In") { ui.run(.markIn) }.buttonStyle(Soft()).help("Mark in (I)"); Button("Out") { ui.run(.markOut) }.buttonStyle(Soft()).help("Mark out (O)"); Menu { ForEach([(1080, "Best (1080p)"), (720, "Good (720p)"), (540, "Fast (540p)")], id: \.0) { q in Button { player.quality = q.0; store.refresh() } label: { if player.quality == q.0 { Label(q.1, systemImage: "checkmark") } else { Text(q.1) } } } } label: { Image(systemName: "gearshape") }.menuStyle(.borderlessButton).frame(width: 34).help("Playback quality. Exports always use full quality.")
+        }.padding(.horizontal, 12).frame(height: 40).background(Theme.panel)
+    } }
+}
+private struct SourceBar: View { @ObservedObject var s = UI.shared.source; @ObservedObject var ui = UI.shared
+    var body: some View { let d = max(0.1, s.item?.duration ?? 1); HStack(spacing: 10) { GeometryReader { g in let w = g.size.width; ZStack(alignment: .leading) { Capsule().fill(Theme.raised).frame(height: 8); let a = (s.markIn ?? 0) / d, b = (s.markOut ?? d) / d; Capsule().fill(Theme.shade).frame(width: max(2, w * (b - a)), height: 8).offset(x: w * a); Capsule().fill(Theme.tint).frame(width: 3, height: 18).offset(x: w * s.time / d - 1.5) }.frame(maxHeight: .infinity).contentShape(.rect).gesture(DragGesture(minimumDistance: 0).onChanged { s.seek(min(max(0, $0.location.x / w), 1) * d) }) }.frame(height: 24); Button("Insert") { ui.place(insert: true) }.buttonStyle(Soft(on: true)).help("Push later clips along (,)"); Button("Overwrite") { ui.place(insert: false) }.buttonStyle(Soft()).help("Replace what's there (.)") }.padding(.horizontal, 12).padding(.vertical, 6).background(Theme.panel) }
+}
+/// Clicking and dragging on the picture: picking a mask subject, or moving the selected clip.
+private struct Overlay_: View { @ObservedObject var ui = UI.shared; @EnvironmentObject var store: Store; @State private var from: (Double, Double)?
+    var body: some View { GeometryReader { g in Color.clear.contentShape(.rect).pointerStyle(ui.masking ? .rectSelection : .default).gesture(DragGesture(minimumDistance: 0).onChanged { v in
+        guard !ui.masking, let id = ui.picture.first, ui.picture.count == 1, hypot(v.translation.width, v.translation.height) > 3 || from != nil, let c = store.line.find(id)?.clip, c.start <= store.time, c.end > store.time else { return }; let f = from ?? (c.x, c.y); from = f; var x = f.0 + v.translation.width / g.size.width, y = f.1 + v.translation.height / g.size.height; if abs(x) < 0.012 { x = 0 }; if abs(y) < 0.012 { y = 0 }; store.set([id], "Position", merge: "drag\(id)") { $0.x = x; $0.y = y }
+    }.onEnded { v in if ui.masking { let p = CGPoint(x: v.location.x / g.size.width, y: v.location.y / g.size.height); if let id = ui.picture.first, let c = store.line.find(id)?.clip { if let q = store.locate(p, on: c) { ui.masking = false; store.mask(id, point: q, at: store.time) } else { store.notice = "Click on the selected clip's picture." } } else { ui.masking = false } }; from = nil; store.endMerge() }) } }
+}
