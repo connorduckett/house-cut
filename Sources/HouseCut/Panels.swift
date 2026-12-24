@@ -131,17 +131,21 @@ private struct Wheel: View { let name: String; @Binding var color: RGB; @Binding
 // MARK: Mixer, cameras, scopes
 
 struct MixerPanel: View { @EnvironmentObject var store: Store
-    var body: some View { TimelineView(.animation(minimumInterval: 1 / 24)) { _ in let m = store.player.meters(store.line.audio.count); ScrollView(.horizontal) { HStack(alignment: .top, spacing: 8) { ForEach(Array(store.line.audio.enumerated()), id: \.element.id) { i, t in Strip(index: i, track: t, peak: i < m.count ? m[i] : (0, 0)) } }.padding(10) } } }
+    var body: some View { ScrollView(.horizontal) { HStack(alignment: .top, spacing: 8) { ForEach(Array(store.line.audio.enumerated()), id: \.element.id) { i, t in Strip(index: i, track: t) } }.padding(10) } }
 }
 @MainActor private final class Fall { var l: Float = -60, r: Float = -60; func step(_ p: (Float, Float)) -> (Float, Float) { func f(_ o: Float, _ n: Float) -> Float { max(20 * log10(max(n, 1e-5)), o - 1.4, -60) }; l = f(l, p.0); r = f(r, p.1); return (l, r) } }
-private struct Strip: View { let index: Int, track: Track, peak: (Float, Float); @EnvironmentObject var store: Store; @State private var fall = Fall()
+private struct Strip: View { let index: Int, track: Track; @EnvironmentObject var store: Store
     private func set(_ n: String, merge: String = "", _ f: @escaping (inout Track) -> Void) { store.editLine(n, merge: merge) { if $0.audio.indices.contains(index) { f(&$0.audio[index]) } } }
-    var body: some View { let v = fall.step(peak); VStack(spacing: 6) {
+    var body: some View { VStack(spacing: 6) {
         Text(track.name).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
-        HStack(spacing: 5) { VSlider(value: Binding { track.gain } set: { g in set("Track level", merge: "gain\(index)") { $0.gain = g } }, done: store.endMerge); HStack(spacing: 2) { Meter(db: v.0); Meter(db: v.1) } }.frame(maxHeight: .infinity)
+        HStack(spacing: 5) { VSlider(value: Binding { track.gain } set: { g in set("Track level", merge: "gain\(index)") { $0.gain = g } }, done: store.endMerge); Meters(index: index, player: store.player) }.frame(maxHeight: .infinity)
         Text(String(format: "%.1f", track.gain)).font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.soft)
         HStack(spacing: 4) { Button("M") { set("Mute") { $0.muted.toggle() } }.buttonStyle(Soft(on: track.muted)).accessibilityLabel("Mute \(track.name)"); Button("S") { set("Solo") { $0.solo.toggle() } }.buttonStyle(Soft(on: track.solo)).accessibilityLabel("Solo \(track.name)") }
     }.frame(width: 76).padding(.vertical, 8).background(Theme.raised.opacity(0.6), in: .rect(cornerRadius: 7)) }
+}
+/// Redraws only while something plays, plus long enough afterwards for the bars to fall.
+private struct Meters: View { let index: Int; @ObservedObject var player: Player; @State private var fall = Fall(); @State private var live = false
+    var body: some View { TimelineView(.animation(minimumInterval: 1 / 24, paused: !live)) { _ in let v = fall.step(player.meter(index)); HStack(spacing: 2) { Meter(db: v.0); Meter(db: v.1) } }.task(id: player.playing) { if player.playing { live = true } else if live { try? await Task.sleep(for: .seconds(2)); if !Task.isCancelled { live = false } } } }
 }
 private struct Meter: View { let db: Float
     var body: some View { GeometryReader { g in ZStack(alignment: .bottom) { Rectangle().fill(Theme.ground); Rectangle().fill(LinearGradient(stops: [.init(color: Theme.shade, location: 0), .init(color: Theme.base, location: 0.6), .init(color: Theme.tint, location: 0.85), .init(color: Color(hex: 0xFF6B5E), location: 0.98)], startPoint: .bottom, endPoint: .top)).mask(alignment: .bottom) { Rectangle().frame(height: g.size.height * CGFloat((db + 60) / 60)) } } }.frame(width: 6).clipShape(.rect(cornerRadius: 2)) }

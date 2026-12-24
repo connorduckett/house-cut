@@ -58,5 +58,7 @@ import AVFoundation
     /// J and L: each press goes faster in that direction.
     public func shuttle(_ dir: Float) { let r = playing && rate * dir > 0 ? min(8, abs(rate) * 2) * dir : dir; play(rate: r) }
     /// Peaks since last asked, per audio track.
+    /// One track's peaks since it was last asked.
+    public func meter(_ track: Int) -> (Float, Float) { var m: (Float, Float) = (0, 0); for l in lanes where l.track == track { m = (max(m.0, l.peakL), max(m.1, l.peakR)); l.peakL = 0; l.peakR = 0 }; return m }
     public func meters(_ tracks: Int) -> [(Float, Float)] { var m = [(Float, Float)](repeating: (0, 0), count: tracks); for l in lanes where l.track < tracks { m[l.track] = (max(m[l.track].0, l.peakL), max(m[l.track].1, l.peakR)); l.peakL = 0; l.peakR = 0 }; return m }
 }
